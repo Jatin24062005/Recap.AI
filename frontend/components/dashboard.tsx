@@ -29,6 +29,7 @@ import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar } from "recharts"
 import { VideoDashboard } from "./video-dashboard" // Added import for VideoDashboard component
+import axiosInstance from "@/lib/axios"
 
 interface DashboardProps {
   onLogout: () => void
@@ -182,9 +183,12 @@ export function Dashboard({ onLogout, isDarkMode, toggleTheme }: DashboardProps)
     return () => clearInterval(interval)
   }, [isRecording])
 
-  const handleStartBot = () => {
+  const handleStartBot = async () => {
     if (!meetUrl) return
     setBotStatus("joining")
+ await axiosInstance.post("/meeting/joinmeet",{
+      url: meetUrl
+ })
     setTimeout(() => {
       setBotStatus("recording")
       setIsRecording(true)

@@ -8,11 +8,14 @@ import "./globals.css"
 import { Suspense } from "react"
 import { Toaster } from "sonner"
 
+
 export const metadata: Metadata = {
   title: "Recap.AI",
   description: "Your AI Meeting Assistant",
   generator: "recap.app",
 }
+
+
 
 export default function RootLayout({
   children,

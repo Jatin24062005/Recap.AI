@@ -185,7 +185,7 @@ export default function Home() {
     } else{
       toast.error("Please login to start the bot.")
        setLoginMode("login")
-                setIsLoginModalOpen(true)
+       setIsLoginModalOpen(true)
       
     }
   }
@@ -256,6 +256,15 @@ export default function Home() {
       },
     },
   }
+
+  useEffect(() => {
+    const token = Cookies.get("token");
+    const user = Cookies.get("user");
+    
+    if(token && user){
+      setIsAuthenticated(true);
+    }} ,[])
+  
 
   if (isAuthenticated) {
     return <Dashboard onLogout={handleLogout} isDarkMode={isDarkMode} toggleTheme={toggleTheme} />
