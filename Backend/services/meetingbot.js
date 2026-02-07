@@ -1,71 +1,61 @@
 // meetingbot.js
-import { spawn } from 'child_process';
-import path from 'path';
-import fs from 'fs';
-import { fileURLToPath } from 'url';
-import { Builder, By, until } from 'selenium-webdriver';
-import chrome from 'selenium-webdriver/chrome.js';
-import dotenv from 'dotenv';
+import { spawn } from "child_process";
+import path from "path";
+import fs from "fs";
+import { fileURLToPath } from "url";
+import { Builder, By, until, Capabilities } from "selenium-webdriver";
+import chrome from "selenium-webdriver/chrome.js";
+import dotenv from "dotenv";
+import { authenticateWithCdp } from "../controller/authenticateWIthCDp.js";
+import { setGuestName } from "../controller/setGuestName.js";
 dotenv.config();
 
 // ✅ Setup __dirname equivalent
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-
- const joinMeetBot = async (driver ,meetUrl) => {
-  const email = process.env.GOOGLE_EMAIL;
-  const password = process.env.GOOGLE_PASSWORD;
-
-
+const joinMeetBot = async (driver, meetUrl) => {
   try {
-    await driver.get('https://accounts.google.com/signin');
+    const username = process.env.GOOGLE_EMAIL;
+    const password = process.env.GOOGLE_PASSWORD;
+    const authenticateBot = await authenticateWithCdp(
+      meetUrl,
+      username,
+      password,
+      driver,
+    );
 
-    await driver.findElement(By.id('identifierId')).sendKeys(email);
-    await driver.findElement(By.id('identifierNext')).click();
-    try {
-      await driver.wait(until.elementLocated(By.name('password')), 20000);
-    } catch (error) {
-
-      console.log("here is the error", error);
-
+    if (authenticateBot.status !== "success") {
+      console.error("❌ Authentication failed:", authenticateBot.message);
+      await driver.quit();
+      return { status: "error", message: "Authentication failed" };
     }
 
-    await driver.findElement(By.name('Passwd')).sendKeys(password);
-    await driver.findElement(By.id('passwordNext')).click();
+    await setGuestName(driver);
+    console.log("👤 Guest name set successfully.");
 
-    await driver.sleep(5000);
-
-    await driver.get(meetUrl);
-  
-    await driver.sleep(3000);
 
     try {
-      // Wait for the pre-join popup to appear
-      const noMediaBtn = await driver.wait(
-        until.elementLocated(By.xpath("//span[contains(text(),'Continue without microphone and camera')]/parent::button")),
-        8000
+      const joinBtn = await driver.wait(
+        until.elementLocated(
+          By.xpath("//span[contains(text(),'Join now')]/ancestor::button"),
+        ),
+        10000,
       );
-      await driver.executeScript("arguments[0].click();", noMediaBtn);
-      console.log("🔇 Selected 'Continue without microphone and camera'");
-    } catch (err) {
-      console.log("ℹ️ 'Continue without mic/cam' option not shown or already skipped.");
-    }
-    await driver.wait(until.elementLocated(By.tagName('body')), 10000);
-    await driver.sleep(8000);
-
-    try {
-      const joinBtn = await driver.wait(until.elementLocated(By.xpath("//span[contains(text(),'Join now')]/ancestor::button")), 10000);
       await joinBtn.click();
       console.log("✅ Joined the meeting.");
     } catch {
-      const askBtn = await driver.findElement(By.xpath("//span[contains(text(),'Ask to join')]/ancestor::button"));
+      const askBtn = await driver.findElement(
+        By.xpath("//span[contains(text(),'Ask to join')]/ancestor::button"),
+      );
       await askBtn.click();
       console.log("🕓 Asked to join. Waiting for host approval...");
     }
 
-    return { "status": "success", "message": "Bot launched and joined the meeting." };
-
+    return {
+      status: "success",
+      message: "Bot launched and joined the meeting.",
+    };
   } catch (err) {
     console.error("🚨 Error in joinMeetBot:", err);
   } finally {
@@ -74,41 +64,50 @@ const __dirname = path.dirname(__filename);
   }
 };
 
-
-const RECORDINGS_DIR = path.join(__dirname, '../recordings');
+const RECORDINGS_DIR = path.join(__dirname, "../recordings");
 if (!fs.existsSync(RECORDINGS_DIR)) fs.mkdirSync(RECORDINGS_DIR);
 
 function startScreenRecording(filename = `recording-${Date.now()}.mkv`) {
   const filePath = path.join(RECORDINGS_DIR, filename);
 
-const ffmpegProcess = spawn('ffmpeg', [
-  '-y',
+  const ffmpegProcess = spawn("ffmpeg", [
+    "-y",
 
-  // 🎥 Screen capture
-  '-f', 'gdigrab',
-  '-framerate', '30',
-  '-i', 'desktop',
+    // 🎥 Screen capture
+    "-f",
+    "gdigrab",
+    "-framerate",
+    "30",
+    "-i",
+    "desktop",
 
-  // 🎙️ System audio capture
-  '-f', 'dshow',
-  '-i', 'audio=virtual-audio-capturer',
+    // 🎙️ System audio capture
+    "-f",
+    "dshow",
+    "-i",
+    "audio=virtual-audio-capturer",
 
-  // ✅ Encoding settings
-  '-vcodec', 'libx264',
-  '-acodec', 'aac',
-  '-preset', 'veryfast',
-  '-pix_fmt', 'yuv420p',
-  '-r', '30',
-  '-crf', '23',
-  '-t', '00:10:00',
+    // ✅ Encoding settings
+    "-vcodec",
+    "libx264",
+    "-acodec",
+    "aac",
+    "-preset",
+    "veryfast",
+    "-pix_fmt",
+    "yuv420p",
+    "-r",
+    "30",
+    "-crf",
+    "23",
+    "-t",
+    "00:10:00",
 
-  // 📁 Output file
-  filePath,
-]);
+    // 📁 Output file
+    filePath,
+  ]);
 
-
-
-  ffmpegProcess.stderr.on('data', (data) => {
+  ffmpegProcess.stderr.on("data", (data) => {
     console.log(`🎥 ffmpeg: ${data}`);
   });
 
@@ -117,5 +116,3 @@ const ffmpegProcess = spawn('ffmpeg', [
 
 // ✅ ESM
 export { startScreenRecording, joinMeetBot };
-
-

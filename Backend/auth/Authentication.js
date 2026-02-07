@@ -1,6 +1,6 @@
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
-import {User} from '../models/user.model.js';
+import { User } from '../models/user.model.js';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -12,17 +12,17 @@ export const login = async (req, res) => {
     email = email.toLowerCase();
 
     try {
-        const user = await User.find({ email });
+        const user = await User.findOne({ email });
         if (!user) {
-            res.status(404).json({ message: "User not found" });
+            return res.status(404).json({ message: "User not found" });
         }
-        const verification = await bcrypt.compare(password, user[0].password);
+        const verification = await bcrypt.compare(password, user.password);
         if (!verification) {
             return res.status(401).json({ message: "Invalid credentials" });
         }
 
-        const token = jwt.sign({ id: user[0]._id }, process.env.JWT_SECRET, { expiresIn: '1h' });
-        return res.status(200).json({ message: "Login successful", success: true, token, user: { id: user[0]._id, name: user[0].name, email: user[0].email } });
+        const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: '1h' });
+        return res.status(200).json({ message: "Login successful", success: true, token, user: { id: user._id, name: user.name, email: user.email } });
 
     } catch (error) {
         console.error("Login error:", error);

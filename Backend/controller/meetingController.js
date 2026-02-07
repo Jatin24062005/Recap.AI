@@ -5,7 +5,7 @@ export const joinBot = async (req, res) => {
   const userId = req.user.id;
 
   if (!url) {
-    res.status(404).json({ message: "undefined Url", path: req.path, method: req.method });
+    return res.status(404).json({ message: "undefined Url", path: req.path, method: req.method });
   }
   try {
     console.log('⚙️ Received request to join meet:', url);

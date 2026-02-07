@@ -1,14 +1,14 @@
+import 'chromedriver';
 import { Builder } from 'selenium-webdriver';
 import chrome from 'selenium-webdriver/chrome.js';
 import { startScreenRecording, joinMeetBot } from '../services/meetingbot.js';
-import { uploadRecordingToCloudinary, getVideoDuration } from '../utils/cloudinary.js';
-import { Recording } from '../models/recording.model.js';
-import { User } from '../models/user.model.js';
-import { extractAudioFromVideo } from './ExtactAudioFromVideo.js';
-import { summarizeTranscript } from './GenerateTranscriptAndSummary.js';
+import { injectWebRTCAudio } from './injectWebRTCAudio.js';
+
+
 
 const RecapAI = async (meetUrl, userId) => {
   const options = new chrome.Options();
+  console.log("🚀 Launching browser for meet URL:", meetUrl)  ;
 
   options.setUserPreferences({
     'profile.default_content_setting_values.media_stream_mic': 2,
@@ -16,54 +16,31 @@ const RecapAI = async (meetUrl, userId) => {
     'profile.default_content_setting_values.notifications': 2
   });
 
-  options.addArguments(
-    '--disable-notifications',
-    '--disable-infobars',
-    '--no-sandbox',
-    '--disable-dev-shm-usage',
-    '--disable-blink-features=AutomationControlled',
-    '--disable-gpu',
-    '--start-maximized'
-  );
+options.addArguments(
+  '--user-data-dir=C:/recap-ai-profile',
+  '--profile-directory=Default',
+  '--no-sandbox',
+  '--disable-dev-shm-usage',
+  '--disable-blink-features=AutomationControlled'
+);
+
 
   const driver = await new Builder().forBrowser('chrome').setChromeOptions(options).build();
   const joinStatus = await joinMeetBot(driver, meetUrl);
 
   if (joinStatus.status === 'success') {
-    const { ffmpegProcess, filePath } = startScreenRecording();
+    
+  console.log('✅ Joined meeting');
+
+  // ⏳ wait for Meet + WebRTC to initialize
+  await driver.sleep(6000);
+
+  // 🔥 THIS IS THE KEY LINE collecting data line
+  await injectWebRTCAudio(driver); // --> we are storing the  audio track in the backend for processing and transcription
+  
+    // const { ffmpegProcess, filePath } = startScreenRecording();
     console.log('🎥 Screen recording started.');
     console.log('📂 Recording saved at:', filePath);
-
-    const stopAndSaveRecording = async () => {
-      try {
-        ffmpegProcess.kill('SIGINT');
-        await driver.quit();
-        const duration = await getVideoDuration(filePath); //in seconds
-        const audioPath = await extractAudioFromVideo(filePath,"TestingAudio.mp3");
-
-        const transcript = await summarizeTranscript(audioPath);
-        console.log('📝 Transcript:', transcript);
-        const videoUrl = await uploadRecordingToCloudinary(filePath, userId);
-
-
-        const newRecording = new Recording({
-          title: 'Meeting Recording',
-          meetUrl,
-          videoUrl,duration,
-          user: userId,
-        });
-        
-        const savedRecording = await newRecording.save();
-        console.log('📹 Recording uploaded to Cloudinary:', savedRecording);
-        await User.findByIdAndUpdate(userId, {
-          $push: { recordings: savedRecording._id }
-        }, { new: true });
-
-        console.log('✅ Recording saved & user updated.');
-      } catch (err) {
-        console.error('❌ Failed to process recording:', err);
-      }
-    };
 
     const interval = setInterval(async () => {
       try {

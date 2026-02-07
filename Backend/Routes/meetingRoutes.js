@@ -4,6 +4,6 @@ import { authMiddleware } from '../Middlware/middleware.js';
 
 const router = express.Router();
 
-router.route("/").post(authMiddleware, joinBot);
+router.route("/joinmeet").post(authMiddleware, joinBot);
 
 export default router;
