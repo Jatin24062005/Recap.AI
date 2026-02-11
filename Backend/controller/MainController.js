@@ -2,7 +2,7 @@ import 'chromedriver';
 import { Builder } from 'selenium-webdriver';
 import chrome from 'selenium-webdriver/chrome.js';
 import { startScreenRecording, joinMeetBot } from '../services/meetingbot.js';
-import { injectWebRTCAudio } from './injectWebRTCAudio.js';
+import {  injectWebRTCAudio } from './injectWebRTCAudio.js';
 
 
 
@@ -37,10 +37,24 @@ options.addArguments(
 
   // 🔥 THIS IS THE KEY LINE collecting data line
   await injectWebRTCAudio(driver); // --> we are storing the  audio track in the backend for processing and transcription
+  await driver.executeScript(() => {
+    console.log("forwardToBackend type:", typeof window.forwardToBackend);
+  });
   
-    // const { ffmpegProcess, filePath } = startScreenRecording();
+  const offerUrl = "http://localhost:5000/webrtc/offer";
+  const iceUrl = "http://localhost:5000/webrtc/ice";
+  const mediaSession = { offerUrl, iceUrl };
+
+  await driver.executeScript(
+     (offerUrl, iceUrl) => {
+      console.log("Calling forwardToBackend...");
+       window.forwardToBackend(offerUrl, iceUrl);
+    },
+    mediaSession.offerUrl,
+    mediaSession.iceUrl
+  );
+      // const { ffmpegProcess, filePath } = startScreenRecording();
     console.log('🎥 Screen recording started.');
-    console.log('📂 Recording saved at:', filePath);
 
     const interval = setInterval(async () => {
       try {
@@ -48,12 +62,10 @@ options.addArguments(
         if (!url.includes('meet.google.com') || url.includes('landing')) {
           console.log('🚪 Bot exited meeting.');
           clearInterval(interval);
-          await stopAndSaveRecording();
         }
       } catch (err) {
         console.log('⚠️ Browser probably closed unexpectedly.');
         clearInterval(interval);
-        await stopAndSaveRecording();
       }
     }, 15000);
 
