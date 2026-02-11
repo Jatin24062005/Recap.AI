@@ -43,15 +43,15 @@ options.addArguments(
   
   const offerUrl = "http://localhost:5000/webrtc/offer";
   const iceUrl = "http://localhost:5000/webrtc/ice";
-  const mediaSession = { offerUrl, iceUrl };
+  const backendIceUrl = "http://localhost:5000/webrtc/backend-ice";
 
   await driver.executeScript(
-     (offerUrl, iceUrl) => {
-      console.log("Calling forwardToBackend...");
-       window.forwardToBackend(offerUrl, iceUrl);
+    (offerUrl, iceUrl, backendIceUrl) => {
+      window.forwardToBackend(offerUrl, iceUrl, backendIceUrl);
     },
-    mediaSession.offerUrl,
-    mediaSession.iceUrl
+    offerUrl,
+    iceUrl,
+    backendIceUrl
   );
       // const { ffmpegProcess, filePath } = startScreenRecording();
     console.log('🎥 Screen recording started.');

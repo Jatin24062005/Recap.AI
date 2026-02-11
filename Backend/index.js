@@ -25,81 +25,92 @@ app.get("/", (req, res) => {
 app.use("/meeting", meetingRoutes); // ✅ All /meeting routes handled here
 app.use("/user", userRoutes); // ✅ All /user routes handled here
 
-
-app.use(express.json());
-
-let pc; // single session for now (you can expand later)
-let backendIceCandidates = [];
-//
-// 🔹 OFFER ENDPOINT
-//
-app.post("/webrtc/offer", async (req, res) => {
-  console.log("🔥 OFFER RECEIVED");
-
-  try {
-    const chromeDescription = req.body;
-    backendIceCandidates = [];
-
-    pc = new RTCPeerConnection({
-      iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
-    });
-
-    pc.ontrack = (event) => {
-      console.log("🎧 Track received:", event.track.kind);
-    };
-
-    pc.onicecandidate = (event) => {
-      if (event.candidate) {
-        console.log("📡 Backend ICE candidate ready");
-        backendIceCandidates.push(event.candidate);
-      }
-    };
-
-    await pc.setRemoteDescription(chromeDescription);
-
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-
-    // Wait a little for ICE gathering
-    await new Promise(resolve => setTimeout(resolve, 2000));
-
-    res.json({
-      ...pc.localDescription,
-      backendIceCandidates
-    });
-
-  } catch (err) {
-    console.error("❌ Offer error:", err);
-    res.status(500).send("Error handling offer");
-  }
-});
-
-
-//
-// 🔹 ICE ENDPOINT
-//
-app.post("/webrtc/ice", async (req, res) => {
-  console.log("🔥 ICE RECEIVED");
-
-  try {
-    const candidate = req.body;
-
-    if (pc) {
-      await pc.addIceCandidate(candidate);
-      console.log("📡 ICE candidate added from Chrome");
+  
+  let pc = null;
+  let backendIceCandidates = [];
+  
+  /**
+   * 🔥 OFFER ENDPOINT
+   */
+  app.post("/webrtc/offer", async (req, res) => {
+    console.log("🔥 OFFER RECEIVED");
+  
+    try {
+      // Use a STUN server so both sides can discover reachable ICE candidates
+      pc = new RTCPeerConnection({
+        iceServers: [
+          { urls: "stun:stun.l.google.com:19302" },
+        ],
+      });
+  
+      // When track arrives
+      pc.ontrack = (event) => {
+        console.log("🎧 Track received:", event.track.kind);
+      };
+  
+      // Trickle ICE from backend
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          console.log("📡 Backend ICE generated");
+          backendIceCandidates.push(event.candidate);
+        }
+      };
+  
+      // Wrap plain JSON in a proper RTCSessionDescription for wrtc
+      await pc.setRemoteDescription(
+        new RTCSessionDescription(req.body)
+      );
+  
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+  
+      res.json(pc.localDescription);
+  
+    } catch (err) {
+      console.error("❌ Offer error:", err);
+      res.status(500).send("Error handling offer");
     }
+  });
+  
+  /**
+   * 🔥 ICE FROM CHROME
+   */
+  app.post("/webrtc/ice", async (req, res) => {
+    console.log("🔥 ICE RECEIVED FROM CHROME");
+  
+    try {
+      if (pc) {
+        // Guard against empty body / null candidate
+        if (req.body && Object.keys(req.body).length > 0) {
+          await pc.addIceCandidate(
+            new RTCIceCandidate(req.body)
+          );
+          console.log("📡 ICE added to backend");
+        } else {
+          console.log("⚠️ Empty ICE candidate payload, skipping");
+        }
+      }
+      res.sendStatus(200);
+    } catch (err) {
+      console.error("❌ ICE error:", err);
+      res.sendStatus(500);
+    }
+  });
+  
+  /**
+   * 🔥 BACKEND ICE POLLING
+   */
+  app.get("/webrtc/backend-ice", (req, res) => {
+    const candidates = backendIceCandidates;
+    backendIceCandidates = []; // clear after sending
+    res.json(candidates);
+  });
+  
 
-    res.sendStatus(200);
 
-  } catch (err) {
-    console.error("❌ ICE error:", err);
-    res.status(500).send("Error adding ICE");
-  }
-});
+const port = process.env.PORT || 8000;
 
-
-
-app.listen(process.env.PORT || 8000, () => {
-  console.log("🚀 Media server running on port 5000");
-  console.log(`Server is Running At Port ${process.env.PORT || 8000}`);
+app.listen(port, () => {
+  console.log(`🚀 Media server running on port ${port}`);
+  console.log(`Server is Running At Port ${port}`);
 });
