@@ -4,7 +4,9 @@ import { connectDB } from "./config/db.js";
 import meetingRoutes from "./Routes/meetingRoutes.js";
 import userRoutes from "./Routes/userRoutes.js"; // Import user routes
 import cors from "cors"; // Import CORS middleware
-import wrtc from "wrtc";
+import wrtc from "@roamhq/wrtc";
+import path from "path";
+import os from "os";
 const { RTCPeerConnection, RTCSessionDescription, RTCIceCandidate } = wrtc;
 const app = express();
 
