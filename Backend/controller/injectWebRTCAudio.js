@@ -1,11 +1,6 @@
 export async function injectWebRTCAudio(driver) {
   console.log("Injecting WebRTC audio...");
-  // wait fpr 10 sec quietly for RTCPeerConnection to be defined
-  try {
-    await driver.wait(10000, "RTCPeerConnection not found");
-  } catch {
-    console.error("❌ RTCPeerConnection not found after waiting.");
-  }
+  
   await driver.executeScript(() => {
 
     window.__recapStream = new MediaStream();

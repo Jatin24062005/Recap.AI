@@ -20,18 +20,8 @@ const joinMeetBot = async (driver, meetUrl) => {
   try {
     const username = process.env.GOOGLE_EMAIL;
     const password = process.env.GOOGLE_PASSWORD;
-    const authenticateBot = await authenticateWithCdp(
-      meetUrl,
-      username,
-      password,
-      driver,
-    );
-
-    if (authenticateBot.status !== "success") {
-      console.error("❌ Authentication failed:", authenticateBot.message);
-      await driver.quit();
-      return { status: "error", message: "Authentication failed" };
-    }
+      await driver.get(meetUrl);
+   
 
     await setGuestName(driver);
     console.log("👤 Guest name set successfully.");

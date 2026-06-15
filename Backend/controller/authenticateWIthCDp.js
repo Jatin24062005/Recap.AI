@@ -26,7 +26,7 @@ export async function authenticateWithCdp(url, username , password, driver) {
     );
 
     // Navigate to the authenticated URL
-    await driver.get(url);
+  
     
     // Optional: add some wait or validation to ensure login was successful
     console.log(`Navigated to ${url} successfully with authentication.`);

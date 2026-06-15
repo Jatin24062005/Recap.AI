@@ -1,6 +1,7 @@
 import { Builder } from "selenium-webdriver";
 import chrome from "selenium-webdriver/chrome.js";
 import { joinMeetBot } from "../services/meetingbot.js";
+import chromeDriver from "./chromeDriver.js";
 import { injectWebRTCAudio } from "./injectWebRTCAudio.js";
 import os from "os";
 import path from "path";
@@ -8,47 +9,12 @@ import path from "path";
 const BASE_URL = process.env.BACKEND_URL ?? "http://localhost:5000";
 
 const RecapAI = async (meetUrl, userId) => {
-  const options = new chrome.Options();
-  const service = new chrome.ServiceBuilder(); 
-  console.log("🚀 Launching browser for meet URL:", meetUrl);
-
-  options.setUserPreferences({
-    "profile.default_content_setting_values.media_stream_mic": 2,
-    "profile.default_content_setting_values.media_stream_camera": 2,
-    "profile.default_content_setting_values.notifications": 2,
-  });
-// Use a FIXED directory, not tmpdir
-// First time: manually open Chrome with this profile and log into Google
-const PROFILE_DIR = process.env.CHROME_PROFILE_DIR ?? path.join(
-  os.homedir(),        // homedir not tmpdir
-  ".recap-ai-chrome-profile"
-);
-
-options.addArguments(
-  `--user-data-dir=${PROFILE_DIR}`,
-  "--profile-directory=Default",
-);
-  options.addArguments(
-
-    "--no-sandbox",
-    "--disable-dev-shm-usage",
-    "--disable-blink-features=AutomationControlled",
-  );
-      options.addArguments('--disable-infobars');            // Hides "Chrome is being controlled..."
-    options.addArguments('--disable-notifications');       // Blocks web push notification popups
-    options.addArguments('--disable-extensions');          // Disables all extensions
-    options.addArguments('--disable-gpu');
-
-  const driver = await new Builder()
-    .forBrowser("chrome")
-    .setChromeOptions(options)
-    .setChromeService(service)  
-    .build();
+  let driver = await chromeDriver();
 
   const joinStatus = await joinMeetBot(driver, meetUrl);
 
   if (joinStatus.status !== "success") {
-    await driver.quit();
+     driver.quit();
     console.log("❌ Could not join meeting.");
     return;
   }
