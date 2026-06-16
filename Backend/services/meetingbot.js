@@ -63,39 +63,30 @@ function startScreenRecording(filename = `recording-${Date.now()}.mkv`) {
   const filePath = path.join(RECORDINGS_DIR, filename);
 
   const ffmpegProcess = spawn("ffmpeg", [
-    "-y",
-
-    // 🎥 Screen capture
-    "-f",
-    "gdigrab",
-    "-framerate",
-    "30",
-    "-i",
-    "desktop",
-
-    // 🎙️ System audio capture
-    "-f",
-    "dshow",
-    "-i",
-    "audio=virtual-audio-capturer",
-
-    // ✅ Encoding settings
-    "-vcodec",
-    "libx264",
-    "-acodec",
-    "aac",
-    "-preset",
-    "veryfast",
-    "-pix_fmt",
-    "yuv420p",
-    "-r",
-    "30",
-    "-crf",
-    "23",
-    "-t",
-    "00:10:00",
-
-    // 📁 Output file
+     "-loglevel", "warning",
+ 
+        // Video input: Xvfb virtual display
+        "-f", "x11grab",
+        "-framerate", "24",
+        "-video_size", "1920x1080",
+        "-i", `${DISPLAY}.0`,
+ 
+        // Audio input: PulseAudio virtual sink monitor
+        "-f", "pulse",
+        "-i", `${PULSE_SINK}.monitor`,
+ 
+        // Video codec: fast H.264
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-pix_fmt", "yuv420p",
+        "-crf", "28",           // Quality: lower = better (18–28 is good range)
+ 
+        // Audio codec
+        "-c:a", "aac",
+        "-b:a", "128k",
+ 
+        // Overwrite if file exists, mp4 output
+        "-y",
     filePath,
   ]);
 

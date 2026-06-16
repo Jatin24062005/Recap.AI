@@ -1,0 +1,35 @@
+version: "3.9"
+
+services:
+  recapai-bot:
+    build: .
+    container_name: recapai-bot
+    ports:
+      - "5000:5000"
+
+    environment:
+      # Paste your values here or use an .env file
+      - MEET_URL=https://meet.google.com/xot-hfsx-yub
+      - GCP_BUCKET_NAME=doorships
+      - BOT_NAME=${BOT_NAME:-RecapAI Bot}
+      - ADMIT_TIMEOUT_MS=${ADMIT_TIMEOUT_MS:-120000}
+      - OUTPUT_DIR=/tmp/recordings
+      - DISPLAY=:99
+      # Tells GCP SDK where the service account key is
+      - GOOGLE_APPLICATION_CREDENTIALS=/app/services/key.json
+
+    volumes:
+      # Mount your GCP service account key into the container
+      # Create config/ folder locally and put your JSON there
+      - ./services/key.json:/app/services/key.json:ro
+      # Optional: mount recordings out so you can inspect them locally
+      - ./recordings-output:/tmp/recordings
+
+    # Required for Xvfb — shared memory for Chrome rendering
+    shm_size: "2gb"
+
+    # Chrome needs these capabilities
+    cap_add:
+      - SYS_ADMIN
+
+    restart: "no"   # Don't restart on exit — one bot per meeting

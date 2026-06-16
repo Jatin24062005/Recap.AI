@@ -25,7 +25,11 @@ async function getChromeDriver() {
   });
 // Use a FIXED directory, not tmpdir
 // First time: manually open Chrome with this profile and log into Google
-
+options.set("prefs", {
+    "profile.default_content_setting_values.media_stream_mic": 2,
+    "profile.default_content_setting_values.media_stream_camera": 2,
+    "profile.default_content_setting_values.notifications": 2,
+})
 
 options.addArguments(
   `--user-data-dir=C:\\recap-ai-profile`,
