@@ -3,16 +3,14 @@ import { spawn } from "child_process";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
-import { Builder, By, until, Capabilities } from "selenium-webdriver";
+import { Builder, By, until, Capabilities,Key } from "selenium-webdriver";
 import chrome from "selenium-webdriver/chrome.js";
 import dotenv from "dotenv";
 import { authenticateWithCdp } from "../controller/authenticateWIthCDp.js";
 import { setGuestName } from "../controller/setGuestName.js";
-dotenv.config();
 
-// ✅ Setup __dirname equivalent
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+
+dotenv.config();
 
 
 
@@ -20,8 +18,8 @@ const joinMeetBot = async (driver, meetUrl) => {
   try {
     const username = process.env.GOOGLE_EMAIL;
     const password = process.env.GOOGLE_PASSWORD;
-      await driver.get(meetUrl);
-   
+
+    await driver.get(meetUrl);
 
     await setGuestName(driver);
     console.log("👤 Guest name set successfully.");

@@ -28,6 +28,8 @@
     "morgan": "^1.10.0",
     "multer": "^2.0.0",
     "puppeteer": "^24.9.0",
+    "puppeteer-extra": "^3.3.6",
+    "puppeteer-extra-plugin-stealth": "^2.11.2",
     "selenium": "^2.20.0",
     "selenium-webdriver": "^4.44.0"
   },
