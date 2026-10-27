@@ -18,7 +18,6 @@ const userSchema = new mongoose.Schema(
     recordings: [{
       type: mongoose.Schema.Types.ObjectId,
       ref: `Recording`,
-      unique: true, // Ensure each recording is unique to the user
     }],
     avatar: {
       type: String, // URL to avatar image (optional)

@@ -2,36 +2,55 @@ version: "3.9"
 
 services:
   recapai-bot:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
+
     container_name: recapai-bot
+
     ports:
+      # Node.js API
       - "5000:5000"
+
+      # VNC
+      - "5900:5900"
+
+      # noVNC
+      - "6080:6080"
+
     env_file:
       - .env
 
     environment:
-      # Paste your values here or use an .env file
+      # Google Meet
       - MEET_URL=https://meet.google.com/xot-hfsx-yub
+
+      # GCP
       - GCP_BUCKET_NAME=doorships
-      - BOT_NAME=${BOT_NAME:-RecapAI Bot}
-      - ADMIT_TIMEOUT_MS=${ADMIT_TIMEOUT_MS:-120000}
-      - OUTPUT_DIR=/tmp/recordings
-      - DISPLAY=:99
-      # Tells GCP SDK where the service account key is
       - GOOGLE_APPLICATION_CREDENTIALS=/app/services/key.json
 
-    volumes:
-      # Mount your GCP service account key into the container
-      # Create config/ folder locally and put your JSON there
-      - ./services/key.json:/app/services/key.json:ro
-      # Optional: mount recordings out so you can inspect them locally
-      - ./recordings-output:/tmp/recordings
+      # Bot
+      - BOT_NAME=${BOT_NAME:-RecapAI Bot}
+      - ADMIT_TIMEOUT_MS=${ADMIT_TIMEOUT_MS:-120000}
 
-    # Required for Xvfb — shared memory for Chrome rendering
+      # Recordings
+      - OUTPUT_DIR=/tmp/recordings
+
+      # Virtual display
+      - DISPLAY=:99
+
+      # Chrome
+      - CHROME_PATH=/usr/bin/google-chrome
+
+    volumes:
+      # GCP service account
+      - ./services/key.json:/app/services/key.json:ro
+
+      # Recordings
+      - ./recordings-output:/tmp/recordings
+      - ./chrome-profile:/app/chrome-profile
+
+    # Chrome needs sufficient shared memory
     shm_size: "2gb"
 
-    # Chrome needs these capabilities
-    cap_add:
-      - SYS_ADMIN
-
-    restart: "no"   # Don't restart on exit — one bot per meeting
+    restart: "no"

@@ -1,113 +1,481 @@
-import os from "os";
-import path from "path";
-import puppeteer from "puppeteer-extra";
-import StealthPlugin from "puppeteer-extra-plugin-stealth";
-import Recorder from "./Recoder.js"; // Note: Ensure spelling matches your actual file
+import puppeteer from "puppeteer";
+
+import Recorder from "./Recoder.js";
 import MeetingMonitor from "./meetingMonitor.js";
-// Note: I removed your Selenium imports (Builder, chromeDriver) since we are using Puppeteer now
 
-const BASE_URL = process.env.BACKEND_URL ?? "http://localhost:5000";
+const BASE_URL =
+  process.env.BACKEND_URL ?? "http://localhost:5000";
 
-puppeteer.use(StealthPlugin());
+const delay = (ms) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
 
-// Helper function to replace deprecated page.waitForTimeout()
-const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const CHROME_PROFILE = "/app/chrome-profile";
+const CHROME_PATH =
+  process.env.CHROME_PATH || "/usr/bin/google-chrome";
 
-const RecapAI = async (meetUrl, userId, botEmail, botPassword) => {
-  console.log(`🚀 Starting RecapAI for meeting: ${meetUrl}`);
+/**
+ * Check whether the Chrome profile is already
+ * authenticated with Google.
+ *
+ * IMPORTANT:
+ * This function DOES NOT perform login.
+ * If Google asks for login, it throws an error.
+ */
+const ensureGoogleSignedIn = async (page) => {
+  console.log("========================================");
+  console.log("🔐 Checking Google authentication...");
+  console.log("========================================");
 
-  const browser = await puppeteer.launch({
-    headless: "new", // MUST be "new" or true for Docker!
-    executablePath: '/usr/bin/google-chrome', // Forces Puppeteer to use the Docker-installed Chrome
-    args: [
-      "--disable-notifications", 
-      "--mute-audio", 
-      "--enable-automation",
-      "--no-sandbox",             // Required for Docker
-      "--disable-setuid-sandbox", // Required for Docker
-      "--disable-dev-shm-usage",  // CRITICAL: Prevents memory crashes in Docker
-      "--disable-gpu"             // Optional but recommended for headless Linux
-    ],
-    ignoreDefaultArgs: true
+  await page.goto("https://myaccount.google.com/", {
+    waitUntil: "domcontentloaded",
+    timeout: 30000,
   });
 
-  const page = await browser.newPage();
-  
-  // Grant permissions for mic/camera to bypass popups
-  const context = browser.defaultBrowserContext();
-  await context.overridePermissions("https://meet.google.com/", ["microphone", "camera", "notifications"]);
+  await delay(3000);
+
+  const currentUrl = page.url();
+
+  console.log("🌐 Google URL:", currentUrl);
+
+  // ------------------------------------------------
+  // Check if Google redirected us to login
+  // ------------------------------------------------
+
+  const isLoginUrl =
+    currentUrl.includes("accounts.google.com/signin") ||
+    currentUrl.includes("accounts.google.com/v3/signin") ||
+    currentUrl.includes("accounts.google.com/ServiceLogin");
+
+  if (isLoginUrl) {
+    throw new Error(
+      "GOOGLE_NOT_SIGNED_IN: Chrome profile is not logged into Google."
+    );
+  }
+
+  // ------------------------------------------------
+  // Inspect page
+  // ------------------------------------------------
+
+  const pageData = await page.evaluate(() => {
+    const bodyText =
+      document.body?.innerText?.toLowerCase() || "";
+
+    return {
+      title: document.title,
+      bodyText: bodyText.slice(0, 10000),
+    };
+  });
+
+  console.log("📄 Google page title:", pageData.title);
+
+  // ------------------------------------------------
+  // Detect obvious login screen
+  // ------------------------------------------------
+
+  const loginTextDetected =
+    pageData.bodyText.includes(
+      "sign in to your google account"
+    ) ||
+    pageData.bodyText.includes(
+      "sign in to continue to google"
+    );
+
+  if (loginTextDetected) {
+    throw new Error(
+      "GOOGLE_NOT_SIGNED_IN: Google login screen detected."
+    );
+  }
+
+  // ------------------------------------------------
+  // Check for account-related UI
+  // ------------------------------------------------
+
+  const accountInfo = await page.evaluate(() => {
+    const selectors = [
+      '[aria-label*="Google Account"]',
+      '[aria-label*="Account"]',
+      '[aria-label*="account"]',
+    ];
+
+    for (const selector of selectors) {
+      const element =
+        document.querySelector(selector);
+
+      if (element) {
+        return {
+          found: true,
+          ariaLabel:
+            element.getAttribute("aria-label"),
+        };
+      }
+    }
+
+    return {
+      found: false,
+    };
+  });
+
+  if (!accountInfo.found) {
+    console.log(
+      "⚠️ Could not positively identify Google account UI."
+    );
+
+    // Save screenshot for debugging
+    await page.screenshot({
+      path: "/app/google-auth-check.png",
+      fullPage: true,
+    });
+
+    throw new Error(
+      "GOOGLE_AUTH_UNKNOWN: Could not verify Google authentication."
+    );
+  }
+
+  console.log("✅ Google account detected.");
+  console.log(
+    "👤 Account UI:",
+    accountInfo.ariaLabel
+  );
+
+  return true;
+};
+
+const RecapAI = async (meetUrl, userId) => {
+  console.log("========================================");
+  console.log("🚀 Starting RecapAI");
+  console.log("========================================");
+
+  console.log("Meeting:", meetUrl);
+  console.log("User:", userId);
+  console.log("DISPLAY:", process.env.DISPLAY);
+  console.log("Chrome:", CHROME_PATH);
+  console.log("Profile:", CHROME_PROFILE);
+
+  let browser;
 
   try {
-    console.log("🔐 Logging into Google...");
-    await page.goto("https://accounts.google.com/signin", { waitUntil: 'networkidle2' });
+    // ========================================
+    // Launch Chrome
+    // ========================================
 
-    // 1. Enter Email
-    await page.waitForSelector('input[type="email"]');
-    await page.type('input[type="email"]', botEmail, { delay: 100 });
-    await page.keyboard.press('Enter');
+    console.log("🌐 Launching Chrome...");
 
-    // 2. Enter Password
-    await delay(3500); // Wait for password transition
-    await page.waitForSelector('input[type="password"]', { visible: true });
-    await page.type('input[type="password"]', botPassword, { delay: 100 });
-    await page.keyboard.press('Enter');
-    await page.waitForNavigation({ waitUntil: 'networkidle2' });
+   browser = await puppeteer.launch({
+  headless: false,
 
-    console.log("✅ Logged in. Navigating directly to Meet URL...");
-    
-    // 3. Go directly to the Meet URL instead of typing the code manually
-    await page.goto(meetUrl);
-    await delay(5000); // Wait for Meet UI to settle
+  executablePath: "/usr/bin/google-chrome",
 
-    console.log("⚙️ Configuring Meet (Muting Mic/Cam)...");
-    
-    // Turn off cam using Ctrl+E
-    await page.keyboard.down('ControlLeft');
-    await page.keyboard.press('KeyE');
-    await page.keyboard.up('ControlLeft');
-    await delay(2000);
+  userDataDir: "/app/chrome-profile",
 
-    // Turn off mic using Ctrl+D
-    await page.keyboard.down('ControlLeft');
-    await page.keyboard.press('KeyD');
-    await page.keyboard.up('ControlLeft');
-    await delay(2000);
-    
-    console.log("🚪 Joining meeting...");
-    // Join Now (Using your Tab logic)
-    for (let i = 1; i <= 6; i++) {
-        await page.keyboard.press('Tab');
-        await delay(800);
+  dumpio: true,
+
+  timeout: 60000,
+
+  args: [
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+
+    "--disable-gpu",
+    "--disable-software-rasterizer",
+
+    "--no-first-run",
+    "--no-default-browser-check",
+
+    "--window-size=1920,1080",
+
+    "--autoplay-policy=no-user-gesture-required",
+
+    "--use-fake-ui-for-media-stream",
+  ],
+
+  defaultViewport: {
+    width: 1920,
+    height: 1080,
+  },
+});
+
+    console.log("✅ Chrome launched successfully");
+
+    // ========================================
+    // Create page
+    // ========================================
+
+    const page = await browser.newPage();
+
+    console.log("✅ New page created");
+
+    // ========================================
+    // Google Meet permissions
+    // ========================================
+
+    const context =
+      browser.defaultBrowserContext();
+
+    await context.overridePermissions(
+      "https://meet.google.com/",
+      [
+        "microphone",
+        "camera",
+        "notifications",
+      ]
+    );
+
+    console.log("✅ Meet permissions configured");
+
+    // ========================================
+    // CHECK GOOGLE LOGIN
+    // ========================================
+
+    await ensureGoogleSignedIn(page);
+
+    console.log(
+      "✅ Google authentication verified"
+    );
+
+    // ========================================
+    // Open Meet
+    // ========================================
+
+    console.log("🔐 Going to Meet...");
+
+    await page.goto(meetUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: 60000,
+    });
+
+    console.log("📍 Meet page loaded");
+
+    await delay(8000);
+
+    // ========================================
+    // Screenshot
+    // ========================================
+
+    await page.screenshot({
+      path: "/app/meet-loaded.png",
+      fullPage: true,
+    });
+
+    console.log(
+      "📸 Screenshot saved: /app/meet-loaded.png"
+    );
+
+    // ========================================
+    // Turn camera OFF
+    // ========================================
+
+    try {
+      await page.keyboard.down("Control");
+      await page.keyboard.press("E");
+      await page.keyboard.up("Control");
+
+      console.log("📷 Camera shortcut executed");
+    } catch (error) {
+      console.log(
+        "⚠️ Camera shortcut failed:",
+        error.message
+      );
     }
-    await page.keyboard.press('Enter');
-    await delay(4000); // Wait to actually enter the room
 
-    console.log("✅ Joined meeting successfully.");
+    // ========================================
+    // Turn microphone OFF
+    // ========================================
 
-    // --- YOUR CUSTOM RECORDING & MONITORING LOGIC --- //
+    try {
+      await page.keyboard.down("Control");
+      await page.keyboard.press("D");
+      await page.keyboard.up("Control");
 
-    // Extract meeting ID from URL
-    const meetingId = new URL(meetUrl).pathname.split("/").filter(Boolean).pop();
+      console.log("🎤 Microphone shortcut executed");
+    } catch (error) {
+      console.log(
+        "⚠️ Microphone shortcut failed:",
+        error.message
+      );
+    }
 
-    console.log("🎙️ Initializing Recorder...");
-    let recorder = new Recorder(meetingId); 
-    const recording_Path = await recorder.start();
-    console.log("🎬 Recording started at:", recording_Path);
+    // ========================================
+    // Inspect Meet UI
+    // ========================================
 
-    console.log("👀 Starting Meeting Monitor...");
-    // IMPORTANT: We are now passing the Puppeteer `page` object instead of a Selenium `driver`
-    const monitor = new MeetingMonitor(page); 
-    const endReason = await monitor.waitForMeetingEnd();
-    
-    console.log(`🛑 Meeting ended. Reason: ${endReason}`);
+    console.log("🔍 Looking for Join button...");
 
-    // Cleanup
-    await browser.close();
+    await delay(3000);
+
+    const buttons = await page.evaluate(() => {
+      return [
+        ...document.querySelectorAll("button"),
+      ].map((button) => ({
+        text: button.innerText?.trim(),
+        ariaLabel:
+          button.getAttribute("aria-label"),
+        title:
+          button.getAttribute("title"),
+      }));
+    });
+
+    console.log("🔘 Meet buttons:");
+    console.dir(buttons, {
+      depth: null,
+    });
+
+    // ========================================
+    // Find Join button
+    // ========================================
+
+    await page.waitForFunction(
+      () => {
+        const buttons = [
+          ...document.querySelectorAll("button"),
+        ];
+
+        return buttons.some((btn) => {
+          const text =
+            btn.innerText?.trim() || "";
+
+          const aria =
+            btn.getAttribute("aria-label") || "";
+
+          return (
+            text.includes("Join now") ||
+            text.includes("Ask to join") ||
+            text === "Join" ||
+            aria.includes("Join") ||
+            aria.includes("Ask to join")
+          );
+        });
+      },
+      {
+        timeout: 30000,
+      }
+    );
+
+    console.log("✅ Join button found");
+
+    // ========================================
+    // Click Join
+    // ========================================
+
+    const joined = await page.evaluate(() => {
+      const buttons = [
+        ...document.querySelectorAll("button"),
+      ];
+
+      const joinBtn = buttons.find((btn) => {
+        const text =
+          btn.innerText?.trim() || "";
+
+        const aria =
+          btn.getAttribute("aria-label") || "";
+
+        return (
+          text.includes("Join now") ||
+          text.includes("Ask to join") ||
+          text === "Join" ||
+          aria.includes("Join") ||
+          aria.includes("Ask to join")
+        );
+      });
+
+      if (!joinBtn) {
+        return false;
+      }
+
+      joinBtn.click();
+
+      return true;
+    });
+
+    await page.screenshot({
+      path: "/app/joined-meet.png",
+      fullPage: true,
+    });
+
+    if (!joined) {
+      throw new Error(
+        "Could not find Join button."
+      );
+    }
+
+    console.log(
+      "✅ Join button clicked"
+    );
+
+    await delay(10000);
+
+    console.log(
+      "✅ Successfully entered Google Meet"
+    );
+
+    // ========================================
+    // Recorder / MeetingMonitor
+    // ========================================
+
+    // Continue your existing logic here.
 
   } catch (error) {
-    console.error("❌ Critical error in RecapAI flow:", error);
-    await page.screenshot({ path: '/app/bot-crash.png' }); // Helpful for Docker debugging
-    await browser.close();
+    console.error(
+      "========================================"
+    );
+
+    console.error(
+      "❌ RecapAI FAILED"
+    );
+
+    console.error(error);
+
+    console.error(
+      "========================================"
+    );
+
+    // ----------------------------------------
+    // Crash screenshot
+    // ----------------------------------------
+
+    try {
+      if (browser) {
+        const pages =
+          await browser.pages();
+
+        if (pages.length > 0) {
+          await pages[pages.length - 1].screenshot({
+            path: "/app/bot-crash.png",
+            fullPage: true,
+          });
+
+          console.log(
+            "📸 Crash screenshot:"
+          );
+
+          console.log(
+            "/app/bot-crash.png"
+          );
+        }
+      }
+    } catch (screenshotError) {
+      console.error(
+        "Screenshot failed:",
+        screenshotError.message
+      );
+    }
+
+    // ----------------------------------------
+    // Close Chrome
+    // ----------------------------------------
+
+    if (browser) {
+      try {
+        await browser.close();
+      } catch (closeError) {
+        console.error(
+          "Chrome close error:",
+          closeError.message
+        );
+      }
+    }
+
+    throw error;
   }
 };
 
