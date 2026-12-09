@@ -1,36 +1,25 @@
-version: "3.9"
-
 services:
   recapai-bot:
+    platform: linux/amd64
     build:
       context: .
       dockerfile: Dockerfile
 
     container_name: recapai-bot
+    init: true
+    stop_grace_period: 45s
 
     ports:
-      # Node.js API
-      - "5000:5000"
-
-      # VNC
-      - "5900:5900"
-
-      # noVNC
-      - "6080:6080"
+      # Node.js API for controlling the bot
+      - "${RECAP_API_PORT:-5000}:${RECAP_API_PORT:-5000}"
 
     env_file:
       - .env
 
     environment:
-      # Google Meet
-      - MEET_URL=https://meet.google.com/xot-hfsx-yub
-
-      # GCP
-      - GCP_BUCKET_NAME=doorships
-      - GOOGLE_APPLICATION_CREDENTIALS=/app/services/key.json
+      - PORT=${RECAP_API_PORT:-5000}
 
       # Bot
-      - BOT_NAME=${BOT_NAME:-RecapAI Bot}
       - ADMIT_TIMEOUT_MS=${ADMIT_TIMEOUT_MS:-120000}
 
       # Recordings
@@ -41,16 +30,49 @@ services:
 
       # Chrome
       - CHROME_PATH=/usr/bin/google-chrome
+      - CHROME_PROFILE_PATH=/app/chrome-profile
 
     volumes:
-      # GCP service account
-      - ./services/key.json:/app/services/key.json:ro
-
       # Recordings
       - ./recordings-output:/tmp/recordings
-      - ./chrome-profile:/app/chrome-profile
+      - whisper-models:/var/cache/recapai-models
+      - type: volume
+        source: chrome-profile
+        target: /app/chrome-profile
+        volume:
+          nocopy: true
 
     # Chrome needs sufficient shared memory
     shm_size: "2gb"
 
     restart: "no"
+
+  recapai-summary:
+    profiles: [local-summary]
+    image: ghcr.io/ggml-org/llama.cpp:server
+    restart: unless-stopped
+    environment:
+      LLAMA_CACHE: /cache
+      HF_HOME: /cache
+    command:
+      - --hf-repo
+      - Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M
+      - --alias
+      - recapai-local
+      - --host
+      - 0.0.0.0
+      - --port
+      - '8080'
+      - --ctx-size
+      - '8192'
+      - --threads
+      - '4'
+      - --parallel
+      - '1'
+    volumes:
+      - summary-model:/cache
+
+volumes:
+  chrome-profile:
+  whisper-models:
+  summary-model:

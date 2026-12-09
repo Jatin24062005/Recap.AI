@@ -1,120 +1,98 @@
-/**
- * MeetingMonitor
- *
- * Watches for meeting-end signals so the bot knows when to stop recording.
- * Three detection strategies (in order of reliability):
- *   1. URL change — Meet redirects to /rejected or back to meet.google.com root
- *   2. "You've been removed" / "Call ended" overlay in the DOM
- *   3. Participant count drops to 1 (only the bot remains)
- */
+import { setTimeout as delay } from "node:timers/promises";
 
-import { until, By }  from "selenium-webdriver"
+const POLL_INTERVAL_MS = 2000;
+const SAMPLE_TIMEOUT_MS = 5000;
+const MISSING_CONTROLS_MS = 6000;
+const RECONNECT_GRACE_MS = 20000;
+const MAX_DURATION_MS = 3 * 60 * 60 * 1000;
 
-const POLL_INTERVAL_MS = 5000;   // Check every 5 seconds
-const MAX_WAIT_MS = 3 * 60 * 60 * 1000; // 3 hour hard cap
+// Runs in the Meet tab. Caption and chat text are deliberately outside the status selectors.
+function inspectMeetingPage() {
+  if (location.protocol === "chrome-error:" || /^\/rejected(?:\/|$)/.test(location.pathname)) return "failed";
+  if (location.hostname !== "meet.google.com" || /^\/(?:landing)?\/?$/.test(location.pathname)) return "ended";
 
-class MeetingMonitor {
-  constructor(driver) {
-    this.driver = driver;
-    this._stopped = false;
-  }
+  const visible = (element) => element.getClientRects().length > 0 &&
+    getComputedStyle(element).visibility === "visible" && !element.closest('[aria-hidden="true"]');
+  const normalize = (text) => (text ?? "").replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim();
+  const messages = Array.from(document.querySelectorAll('dialog, [role="dialog"], [role="alertdialog"], [role="alert"], h1, h2, [role="heading"]'))
+    .filter(visible).map((element) => normalize(element.innerText));
+  const ended = /\b(?:the (?:meeting )?host (?:has )?ended (?:the|this) (?:meeting|call)|(?:meeting|call) (?:(?:has (?:been )?|was )?ended|is over)|you(?:'ve| have)? (?:left|been removed from) (?:the |this )?(?:meeting|call)|you were removed from (?:the |this )?(?:meeting|call))\b/i;
+  if (messages.some((text) => ended.test(text))) return "ended";
 
-  /**
-   * Returns a Promise that resolves with a reason string when the meeting ends.
-   * Reject path is a timeout / unexpected error.
-   */
-  waitForMeetingEnd() {
-    return new Promise((resolve, reject) => {
-      const startTime = Date.now();
+  const failed = /\b(?:could(?:n't| not) (?:connect to|join) (?:the |this )?(?:video )?(?:meeting|call)|(?:meeting|call) (?:failed|has expired)|you(?:'ve| have) been disconnected from (?:the |this )?(?:meeting|call)|we lost your connection to (?:the |this )?(?:meeting|call))\b/i;
+  if (messages.some((text) => failed.test(text))) return "failed";
+  if (!navigator.onLine || messages.some((text) => /\b(?:reconnecting|trying to reconnect|waiting for (?:a |your )?connection)\b/i.test(text))) return "reconnecting";
 
-      const poll = async () => {
-        if (this._stopped) return resolve("manual_stop");
-
-        // Hard timeout guard
-        if (Date.now() - startTime > MAX_WAIT_MS) {
-          return resolve("max_duration_reached");
-        }
-
-        try {
-          const reason = await this._checkEndConditions();
-          if (reason) {
-            console.log(`[Monitor] Meeting ended — reason: ${reason}`);
-            return resolve(reason);
-          }
-        } catch (err) {
-          // Driver may throw if page is already gone
-          if (err.name === "NoSuchWindowError" || err.name === "WebDriverError") {
-            return resolve("browser_closed");
-          }
-          console.warn("[Monitor] Poll error (non-fatal):", err.message);
-        }
-
-        setTimeout(poll, POLL_INTERVAL_MS);
-      };
-
-      poll();
-    });
-  }
-
-  async _checkEndConditions() {
-    // ── Strategy 1: URL change ─────────────────────────────────────────
-    const url = await this.driver.getCurrentUrl();
-    if (
-      !url.includes("meet.google.com") ||
-      url.includes("/rejected") ||
-      url === "https://meet.google.com/" ||
-      url === "https://meet.google.com"
-    ) {
-      return `url_redirect (${url})`;
-    }
-
-    // ── Strategy 2: "Call ended" or "removed" overlay ─────────────────
-    const endOverlaySelectors = [
-      '[data-call-ended="true"]',
-      '[jsname="r4nke"]',         // Google Meet's internal "call ended" wrapper
-    ];
-    for (const sel of endOverlaySelectors) {
-      const elements = await this.driver.findElements(By.css(sel));
-      if (elements.length > 0) return `end_overlay_detected (${sel})`;
-    }
-
-    // Check for "You've been removed" text
-    try {
-      const bodyText = await this.driver.executeScript(
-        "return document.body.innerText"
-      );
-      if (
-        bodyText.includes("You've been removed") ||
-        bodyText.includes("You left the call") ||
-        bodyText.includes("The call has ended")
-      ) {
-        return "end_text_detected";
-      }
-    } catch (_) { /* ignore */ }
-
-    // ── Strategy 3: Participant count ──────────────────────────────────
-    // Meet shows participant count in an element with aria-label like "3 participants"
-    try {
-      const participantEls = await this.driver.findElements(
-        By.css('[aria-label*="participant"]')
-      );
-      for (const el of participantEls) {
-        const label = await el.getAttribute("aria-label");
-        const match = label.match(/^(\d+)\s+participant/i);
-        if (match) {
-          const count = parseInt(match[1], 10);
-          console.log(`[Monitor] Participant count: ${count}`);
-          if (count <= 1) return "only_bot_remains";
-        }
-      }
-    } catch (_) { /* participants element may not exist mid-meeting */ }
-
-    return null; // Meeting still active
-  }
-
-  stop() {
-    this._stopped = true;
-  }
+  const buttons = Array.from(document.querySelectorAll('button, [role="button"]')).filter(visible);
+  const labels = buttons.map((button) => normalize(button.getAttribute("aria-label") || button.innerText));
+  if (labels.some((label) => /^leave (call|meeting)\b/i.test(label))) return "active";
+  if (labels.some((label) => /^rejoin(?: now| (?:the )?(?:meeting|call))?$/i.test(label))) return "ended";
+  if (messages.some((text) => /\b(?:something went wrong|check your internet connection|unable to connect)\b/i.test(text))) return "failed";
+  return "unknown";
 }
 
-export default MeetingMonitor; //default
+export default class MeetingMonitor {
+  constructor(page, browser) {
+    this.page = page;
+    this.browser = browser;
+    this.abort = new AbortController();
+  }
+
+  async sample() {
+    const timeout = new AbortController();
+    try {
+      return await Promise.race([
+        this.page.evaluate(inspectMeetingPage).catch(() => "unknown"),
+        delay(SAMPLE_TIMEOUT_MS, "unknown", { signal: AbortSignal.any([timeout.signal, this.abort.signal]) }),
+      ]);
+    } finally {
+      timeout.abort();
+    }
+  }
+
+  async waitForMeetingEnd() {
+    const deadline = Date.now() + MAX_DURATION_MS;
+    const { signal } = this.abort;
+    const onClose = () => this.stop("browser_closed");
+    const onCrash = () => this.stop("meeting_failed");
+    this.page.on("close", onClose);
+    this.page.on("error", onCrash);
+    this.browser.on("disconnected", onClose);
+
+    let missingSince;
+    let reconnectingSince;
+    try {
+      if (this.page.isClosed()) onClose();
+      while (!signal.aborted && Date.now() < deadline) {
+        const status = await this.sample();
+        if (signal.aborted) return signal.reason;
+        if (status === "ended") return "meeting_ended";
+        if (status === "failed") return "meeting_failed";
+
+        if (status === "active") {
+          missingSince = undefined;
+          reconnectingSince = undefined;
+        } else if (status === "reconnecting" || reconnectingSince !== undefined) {
+          reconnectingSince ??= Date.now();
+          if (Date.now() - reconnectingSince >= RECONNECT_GRACE_MS) return "meeting_failed";
+        } else {
+          missingSince ??= Date.now();
+          if (Date.now() - missingSince >= MISSING_CONTROLS_MS) return "meeting_ended";
+        }
+        await delay(POLL_INTERVAL_MS, undefined, { signal });
+      }
+      return signal.aborted ? signal.reason : "time_limit";
+    } catch (error) {
+      if (signal.aborted) return signal.reason;
+      throw error;
+    } finally {
+      this.page.off("close", onClose);
+      this.page.off("error", onCrash);
+      this.browser.off("disconnected", onClose);
+    }
+  }
+
+  stop(reason = "manual") {
+    this.abort.abort(reason);
+  }
+}

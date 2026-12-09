@@ -1,129 +1,75 @@
-import { spawn } from "child_process";
-import fs from "fs";
-import path from "path";
+import { spawn } from "node:child_process";
+import { mkdir, rename } from "node:fs/promises";
+import path from "node:path";
 
-const DISPLAY = process.env.DISPLAY || ":99";
-const PULSE_SINK = "Virtual_Sink";
-const OUTPUT_DIR = process.env.OUTPUT_DIR || "/tmp/recordings";
+export function getRecordingPath(captureId) {
+  const outputDir = process.env.OUTPUT_DIR || "/tmp/recordings";
+  return path.join(outputDir, `${captureId}.mp4`);
+}
 
-class Recorder {
+export default class Recorder {
   constructor(meetingId) {
-    this.meetingId = meetingId;
-    this.outputPath = path.join(OUTPUT_DIR, `${meetingId}.mp4`);
-    this.ffmpegProcess = null;
-    this.isRecording = false;
+    this.outputPath = getRecordingPath(meetingId);
+    this.partialPath = this.outputPath.replace(/\.mp4$/, ".partial.mp4");
+  }
 
-    if (!fs.existsSync(OUTPUT_DIR)) {
-      fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+  async start() {
+    await mkdir(path.dirname(this.outputPath), { recursive: true });
+    const display = process.env.DISPLAY || ":99";
+    const ffmpeg = spawn("ffmpeg", [
+      "-loglevel", "warning",
+      "-progress", "pipe:1",
+      "-f", "x11grab", "-framerate", "24", "-video_size", "1920x1080", "-i", `${display}.0`,
+      "-f", "pulse", "-i", "Virtual_Sink.monitor",
+      "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-crf", "28",
+      "-c:a", "aac", "-b:a", "128k",
+      "-movflags", "+faststart", "-n", this.partialPath,
+    ]);
+    this.process = ffmpeg;
+
+    let diagnostics = "";
+    ffmpeg.stderr.setEncoding("utf8");
+    ffmpeg.stderr.on("data", (data) => { diagnostics = (diagnostics + data).slice(-2000); });
+    ffmpeg.stdin.on("error", () => {});
+    this.finished = new Promise((resolve) => {
+      ffmpeg.once("error", resolve);
+      ffmpeg.once("close", (code, signal) => {
+        resolve(code === 0 ? null : new Error(`FFmpeg exited (${code ?? signal}). ${diagnostics.trim()}`));
+      });
+    });
+
+    let startupTimeout;
+    const ready = new Promise((resolve, reject) => {
+      ffmpeg.stdout.on("data", (data) => {
+        if (/^frame=\s*[1-9]\d*/m.test(data.toString())) resolve();
+      });
+      startupTimeout = setTimeout(() => reject(new Error(`FFmpeg did not start recording. ${diagnostics.trim()}`)), 20000);
+    });
+    try {
+      await Promise.race([ready, this.finished.then((error) => {
+        throw error ?? new Error("FFmpeg exited before recording started.");
+      })]);
+    } catch (error) {
+      ffmpeg.kill("SIGKILL");
+      await this.finished;
+      throw error;
+    } finally {
+      clearTimeout(startupTimeout);
+      ffmpeg.stdout.removeAllListeners("data");
+      ffmpeg.stdout.resume();
     }
   }
 
-  start() {
-    return new Promise((resolve, reject) => {
-      if (this.isRecording) {
-        return reject(new Error("Recording already in progress"));
-      }
-
-      console.log(`[Recorder] Starting recording → ${this.outputPath}`);
-
-      // FFmpeg grabs the Xvfb virtual display + PulseAudio virtual sink
-      this.ffmpegProcess = spawn("ffmpeg", [
-        "-loglevel", "warning",
-
-        // Video input: Xvfb virtual display
-        "-f", "x11grab",
-        "-framerate", "24",
-        "-video_size", "1920x1080",
-        "-i", `${DISPLAY}.0`,
-
-        // Audio input: PulseAudio virtual sink monitor
-        "-f", "pulse",
-        "-i", `${PULSE_SINK}.monitor`,
-
-        // Video codec: fast H.264
-        "-c:v", "libx264",
-        "-preset", "veryfast",
-        "-pix_fmt", "yuv420p",
-        "-crf", "28",           // Quality: lower = better (18–28 is good range)
-
-        // Audio codec
-        "-c:a", "aac",
-        "-b:a", "128k",
-
-        // Overwrite if file exists, mp4 output
-        "-y",
-        this.outputPath,
-      ]);
-
-      this.ffmpegProcess.stderr.on("data", (data) => {
-        // FFmpeg writes progress to stderr even without errors
-        const msg = data.toString();
-        if (msg.includes("Error") || msg.includes("error")) {
-          console.error("[FFmpeg]", msg.trim());
-        }
-      });
-
-      this.ffmpegProcess.on("error", (err) => {
-        console.error("[Recorder] Failed to spawn FFmpeg:", err.message);
-        this.isRecording = false;
-        reject(err);
-      });
-
-      this.ffmpegProcess.on("exit", (code, signal) => {
-        this.isRecording = false;
-        if (code === 0 || signal === "SIGINT") {
-          console.log(`[Recorder] FFmpeg exited cleanly. File: ${this.outputPath}`);
-        } else {
-          console.error(`[Recorder] FFmpeg exited with code ${code}`);
-        }
-      });
-
-      // Give FFmpeg ~2s to initialise before declaring success
-      setTimeout(() => {
-        if (this.ffmpegProcess && !this.ffmpegProcess.killed) {
-          this.isRecording = true;
-          console.log("[Recorder] Recording confirmed started.");
-          resolve(this.outputPath);
-        } else {
-          reject(new Error("FFmpeg process died immediately after spawn"));
-        }
-      }, 2000);
-    });
-  }
-
-  stop() {
-    return new Promise((resolve) => {
-      if (!this.ffmpegProcess || !this.isRecording) {
-        console.warn("[Recorder] stop() called but nothing is recording.");
-        return resolve(null);
-      }
-
-      console.log("[Recorder] Stopping recording (SIGINT → graceful mp4 close)...");
-
-      // SIGINT lets FFmpeg flush + properly close the mp4 container
-      // SIGKILL would produce a corrupt file
-      this.ffmpegProcess.kill("SIGINT");
-
-      // Wait for FFmpeg to finish flushing
-      this.ffmpegProcess.on("exit", () => {
-        console.log(`[Recorder] File saved: ${this.outputPath}`);
-        resolve(this.outputPath);
-      });
-
-      // Force kill after 15s if it hangs
-      setTimeout(() => {
-        if (this.ffmpegProcess && !this.ffmpegProcess.killed) {
-          console.warn("[Recorder] Force-killing FFmpeg after timeout.");
-          this.ffmpegProcess.kill("SIGKILL");
-          resolve(this.outputPath);
-        }
-      }, 15000);
-    });
-  }
-
-  getOutputPath() {
-    return this.outputPath;
+  async stop() {
+    this.process.stdin.end("q\n");
+    const timeout = setTimeout(() => this.process.kill("SIGKILL"), 30000);
+    try {
+      const error = await this.finished;
+      if (error) throw error;
+      await rename(this.partialPath, this.outputPath);
+      return this.outputPath;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 }
-
-export default Recorder; //default

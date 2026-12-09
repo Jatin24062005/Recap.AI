@@ -2,6 +2,8 @@ import express from "express";
 import dotenv from "dotenv";
 import { connectDB } from "./config/db.js";
 import meetingRoutes from "./Routes/meetingRoutes.js";
+import { shutdownMeetingBot } from "./controller/MainController.js";
+import { recoverRecordings } from "./services/recordingStorage.js";
 import userRoutes from "./Routes/userRoutes.js"; // Import user routes
 import cors from "cors"; // Import CORS middleware
 import wrtc from "@roamhq/wrtc";
@@ -11,7 +13,10 @@ const { RTCPeerConnection, RTCSessionDescription, RTCIceCandidate } = wrtc;
 const app = express();
 
 dotenv.config();
-connectDB();
+const startedAt = new Date();
+connectDB().then((connection) => {
+  if (connection) return recoverRecordings(startedAt);
+}).catch((error) => console.error("Recording recovery failed:", error.message));
 
 app.use(express.json()); // ✅ This enables parsing JSON bodies
 app.use(cors({
@@ -112,7 +117,21 @@ app.use("/user", userRoutes); // ✅ All /user routes handled here
 
 const port = process.env.PORT || 8000;
 
-app.listen(port, () => {
+const server = app.listen(port, () => {
   console.log(`🚀 Media server running on port ${port}`);
   console.log(`Server is Running At Port ${port}`);
 });
+
+async function shutdown() {
+  server.close();
+  try {
+    await shutdownMeetingBot();
+  } catch (error) {
+    console.error("Meet bot shutdown failed:", error.message);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+process.once("SIGTERM", shutdown);
+process.once("SIGINT", shutdown);

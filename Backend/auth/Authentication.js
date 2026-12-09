@@ -31,7 +31,6 @@ export const login = async (req, res) => {
 }
 
 export const signup = async (req, res) => {
-    console.log("Signup request body:", req.body);
     const { name, email, password, avatar } = req.body;
     if (!name || !email || !password) {
         return res.status(400).json({ message: "Name, email, and password are required" });

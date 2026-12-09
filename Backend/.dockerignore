@@ -1,3 +1,8 @@
 node_modules
 .git
+.env*
+chrome-profile
+recordings
 recordings-output
+services/key.json
+*.png

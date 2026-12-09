@@ -44,3 +44,5 @@ next-env.d.ts
 
 services/key.jsonservices/key.json
 services/key.json
+/chrome-profile/
+/recordings-output/

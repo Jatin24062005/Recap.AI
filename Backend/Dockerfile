@@ -4,7 +4,9 @@ WORKDIR /app
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV DISPLAY=:99
-ENV CHROME_PATH=/usr/bin/chrome-profile
+ENV CHROME_PATH=/usr/bin/google-chrome
+ENV CHROME_PROFILE_PATH=/app/chrome-profile
+ENV PUPPETEER_SKIP_DOWNLOAD=true
 
 # System packages
 RUN apt-get update && apt-get install -y \
@@ -21,8 +23,8 @@ RUN apt-get update && apt-get install -y \
     dbus-x11 \
     novnc \
     websockify \
-    x11-apps \
-    iproute2 \
+    x11-utils \
+    util-linux \
     libxss1 \
     libnss3 \
     libatk1.0-0 \
@@ -55,14 +57,21 @@ RUN wget -q -O - https://dl.google.com/linux/linux_signing_key.pub \
     && apt-get install -y google-chrome-stable \
     && rm -rf /var/lib/apt/lists/*
 
+# Install the timestamped transcription worker in its own environment.
+RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv /opt/recapai-whisper \
+    && /opt/recapai-whisper/bin/pip install --no-cache-dir faster-whisper==1.2.1
+
+ENV WHISPER_PYTHON=/opt/recapai-whisper/bin/python
+ENV HF_HOME=/var/cache/recapai-models
+ENV HF_HUB_DISABLE_XET=1
+
 # Copy package files first
 COPY package*.json ./
 
-# Install dependencies
-RUN npm install
-
-# Install wrtc
-RUN npm install @roamhq/wrtc-linux-x64@0.10.0
+# Install the locked runtime dependencies, including the platform's wrtc binary
+RUN npm ci --omit=dev
 
 # Copy application
 COPY . .
@@ -74,12 +83,10 @@ RUN mkdir -p /app/recordings
 COPY start.sh /start.sh
 
 # Make startup script executable
-RUN chmod +x /start.sh
+RUN sed -i 's/\r$//' /start.sh && chmod +x /start.sh
 
 # Ports
 EXPOSE 5000
-EXPOSE 5900
-EXPOSE 6080
 
 # Start everything
 CMD ["/start.sh"]
