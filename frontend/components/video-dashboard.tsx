@@ -1,458 +1,291 @@
 "use client"
 
-import { useState, useRef, useEffect } from "react"
-import { motion, AnimatePresence } from "framer-motion"
-import {
-  Play,
-  Pause,
-  Volume2,
-  VolumeX,
-  Maximize,
-  Minimize,
-  SkipBack,
-  SkipForward,
-  ArrowLeft,
-  Download,
-  Share2,
-  Clock,
-  Users,
-  Calendar,
-  FileText,
-  Search,
-  Copy,
-  CheckCircle,
-} from "lucide-react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { ArrowLeft, Cloud } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
-import { Progress } from "@/components/ui/progress"
-import { Input } from "@/components/ui/input"
-import { Separator } from "@/components/ui/separator"
-
-interface Meeting {
-  id: number
-  title: string
-  date: string
-  duration: string
-  status: string
-  transcript: boolean
-  participants: number
-  type: string
-  videoUrl?: string
-  description?: string
-  transcriptText?: string
-}
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import axiosInstance from "@/lib/axios"
+import { findActiveTranscriptCue, formatRecordingDate, formatRecordingDuration, type RecordingDetails } from "@/lib/recordings"
 
 interface VideoDashboardProps {
-  meeting: Meeting
+  recordingId: string
   onBack: () => void
-  isDarkMode: boolean
 }
 
-const mockTranscript = [
-  {
-    timestamp: "00:00",
-    speaker: "John Doe",
-    text: "Good morning everyone, let's start with our product strategy discussion.",
-  },
-  {
-    timestamp: "00:15",
-    speaker: "Sarah Smith",
-    text: "Thanks John. I've prepared the quarterly analysis that shows our user engagement has increased by 24%.",
-  },
-  {
-    timestamp: "00:32",
-    speaker: "Mike Johnson",
-    text: "That's excellent news. Can you walk us through the key metrics that contributed to this growth?",
-  },
-  {
-    timestamp: "01:05",
-    speaker: "Sarah Smith",
-    text: "Absolutely. The main drivers were our new onboarding flow and the AI-powered recommendations feature.",
-  },
-  {
-    timestamp: "01:28",
-    speaker: "John Doe",
-    text: "The AI recommendations have been particularly effective. We're seeing 40% higher conversion rates.",
-  },
-  {
-    timestamp: "01:45",
-    speaker: "Lisa Chen",
-    text: "I'd like to discuss the technical implementation challenges we faced during the rollout.",
-  },
-  {
-    timestamp: "02:12",
-    speaker: "Mike Johnson",
-    text: "Good point Lisa. The scalability issues were resolved with the new microservices architecture.",
-  },
-  {
-    timestamp: "02:35",
-    speaker: "Sarah Smith",
-    text: "Moving forward, I suggest we focus on mobile optimization as our next priority.",
-  },
-]
+const playbackSpeeds = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
 
-export function VideoDashboard({ meeting, onBack, isDarkMode }: VideoDashboardProps) {
-  const [isPlaying, setIsPlaying] = useState(false)
-  const [isMuted, setIsMuted] = useState(false)
-  const [isFullscreen, setIsFullscreen] = useState(false)
-  const [currentTime, setCurrentTime] = useState(0)
-  const [duration, setDuration] = useState(2700) // 45 minutes in seconds
-  const [volume, setVolume] = useState(1)
-  const [searchQuery, setSearchQuery] = useState("")
-  const [copiedText, setCopiedText] = useState("")
+function SummaryBody({ text }: { text: string }) {
+  return (
+    <div className="space-y-2 text-sm leading-relaxed">
+      {text.split(/\r?\n/).map((line, index) => {
+        const heading = line.match(/^#{1,6}\s+(.+?)\s*#*$/)
+        if (heading) return <h3 key={index} className="pt-2 font-semibold">{heading[1]}</h3>
+        if (!line.trim()) return null
+        return <p key={index}>{line.replace(/^\s*[-*]\s+/, "• ").replace(/\*\*(.+?)\*\*/g, "$1")}</p>
+      })}
+    </div>
+  )
+}
 
-  const videoRef = useRef<HTMLVideoElement>(null)
-  const containerRef = useRef<HTMLDivElement>(null)
+export function VideoDashboard({ recordingId, onBack }: VideoDashboardProps) {
+  const [recording, setRecording] = useState<RecordingDetails | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [notesError, setNotesError] = useState<string | null>(null)
+  const [requestingNotes, setRequestingNotes] = useState(false)
+  const [refresh, setRefresh] = useState(0)
+  const [playbackFailed, setPlaybackFailed] = useState(false)
+  const [playerVersion, setPlayerVersion] = useState(0)
+  const [playbackRate, setPlaybackRate] = useState(1)
+  const [activeCue, setActiveCue] = useState(-1)
+  const [followPlayback, setFollowPlayback] = useState(true)
+  const video = useRef<HTMLVideoElement>(null)
+  const transcriptPane = useRef<HTMLDivElement>(null)
+  const activeRow = useRef<HTMLButtonElement>(null)
+  const lastCue = useRef(-1)
+  const cues = recording?.transcriptCues
+  const videoUrl = recording?.videoUrl
 
   useEffect(() => {
-    let interval: NodeJS.Timeout
-    if (isPlaying) {
-      interval = setInterval(() => {
-        setCurrentTime((prev) => Math.min(prev + 1, duration))
-      }, 1000)
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    let polling = false
+    async function loadRecording() {
+      try {
+        const { data } = await axiosInstance.get<RecordingDetails>(`/meeting/recordings/${recordingId}`, { signal: controller.signal, timeout: 15000 })
+        if (controller.signal.aborted) return
+        setRecording(data)
+        setError(null)
+        polling = data.transcriptStatus === "processing" || data.summaryStatus === "processing"
+      } catch {
+        if (!controller.signal.aborted) setError("Could not refresh this recording.")
+      } finally {
+        if (polling && !controller.signal.aborted) timer = setTimeout(loadRecording, 3000)
+      }
     }
-    return () => clearInterval(interval)
-  }, [isPlaying, duration])
-
-  const formatTime = (seconds: number) => {
-    const mins = Math.floor(seconds / 60)
-    const secs = seconds % 60
-    return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`
-  }
-
-  const handlePlayPause = () => {
-    setIsPlaying(!isPlaying)
-  }
-
-  const handleSeek = (value: number) => {
-    setCurrentTime(value)
-  }
-
-  const handleFullscreen = () => {
-    if (!isFullscreen) {
-      containerRef.current?.requestFullscreen()
-    } else {
-      document.exitFullscreen()
+    void loadRecording()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
     }
-    setIsFullscreen(!isFullscreen)
+  }, [recordingId, refresh])
+
+  const syncTranscript = useCallback((time: number) => {
+    const index = cues?.length ? findActiveTranscriptCue(cues, time) : -1
+    if (index === lastCue.current) return
+    lastCue.current = index
+    setActiveCue(index)
+  }, [cues])
+
+  useEffect(() => {
+    const media = video.current
+    syncTranscript(media?.currentTime ?? 0)
+    if (!media || !cues?.length) return
+
+    // Sampling the media clock also catches brief cues at higher playback speeds.
+    let frame: number | null = null
+    function sample() {
+      frame = null
+      if (!media) return
+      syncTranscript(media.currentTime)
+      if (!media.paused && !media.ended) start()
+    }
+    function start() {
+      if (frame === null) frame = requestAnimationFrame(sample)
+    }
+    function stop() {
+      if (frame !== null) cancelAnimationFrame(frame)
+      frame = null
+    }
+    media.addEventListener("play", start)
+    media.addEventListener("pause", stop)
+    media.addEventListener("ended", stop)
+    if (!media.paused) start()
+    return () => {
+      stop()
+      media.removeEventListener("play", start)
+      media.removeEventListener("pause", stop)
+      media.removeEventListener("ended", stop)
+    }
+  }, [cues, playerVersion, syncTranscript, videoUrl])
+
+  useEffect(() => {
+    const pane = transcriptPane.current
+    const row = activeRow.current
+    if (!followPlayback || !pane || !row) return
+    const paneRect = pane.getBoundingClientRect()
+    const rowRect = row.getBoundingClientRect()
+    if (rowRect.top >= paneRect.top && rowRect.bottom <= paneRect.bottom) return
+    pane.scrollTop += rowRect.top - paneRect.top - 12
+  }, [activeCue, followPlayback])
+
+  function jumpTo(time: number) {
+    if (!video.current) return
+    video.current.currentTime = time
+    syncTranscript(time)
   }
 
-  const handleCopyTranscript = (text: string) => {
-    navigator.clipboard.writeText(text)
-    setCopiedText(text)
-    setTimeout(() => setCopiedText(""), 2000)
+  async function generateNotes() {
+    setNotesError(null)
+    setRequestingNotes(true)
+    try {
+      await axiosInstance.post(`/meeting/recordings/${recordingId}/notes`)
+      setRefresh((value) => value + 1)
+    } catch {
+      setNotesError("Could not start processing the recording. Try again.")
+    } finally {
+      setRequestingNotes(false)
+    }
   }
 
-  const filteredTranscript = mockTranscript.filter(
-    (item) =>
-      item.text.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.speaker.toLowerCase().includes(searchQuery.toLowerCase()),
-  )
+  const processing = recording?.transcriptStatus === "processing" || recording?.summaryStatus === "processing"
+  const canTranscribe = recording?.status === "ready" && recording.transcriptStatus !== "ready" && !processing
 
   return (
-    <motion.div
-      className="min-h-screen bg-background"
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.5 }}
-    >
-      {/* Header */}
-      <motion.div
-        className="bg-background/80 backdrop-blur-xl border-b border-border/50 sticky top-0 z-50"
-        initial={{ y: -100 }}
-        animate={{ y: 0 }}
-        transition={{ duration: 0.6, ease: "easeOut" }}
-      >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16">
-            <div className="flex items-center space-x-4">
-              <motion.div whileHover={{ scale: 1.05, x: -2 }} whileTap={{ scale: 0.95 }}>
-                <Button variant="ghost" onClick={onBack} className="hover:bg-accent/50">
-                  <ArrowLeft className="h-4 w-4 mr-2" />
-                  Back to Dashboard
-                </Button>
-              </motion.div>
-              <Separator orientation="vertical" className="h-6" />
-              <div>
-                <h1 className="text-lg font-semibold text-foreground">{meeting.title}</h1>
-                <p className="text-sm text-muted-foreground">
-                  {meeting.date} • {meeting.duration}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center space-x-2">
-              <motion.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }}>
-                <Button variant="outline" size="sm" className="bg-card/50 backdrop-blur-sm">
-                  <Share2 className="h-4 w-4 mr-2" />
-                  Share
-                </Button>
-              </motion.div>
-              <motion.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }}>
-                <Button variant="outline" size="sm" className="bg-card/50 backdrop-blur-sm">
-                  <Download className="h-4 w-4 mr-2" />
-                  Download
-                </Button>
-              </motion.div>
-            </div>
-          </div>
+    <main className="mx-auto max-w-7xl space-y-5 px-4 py-8 sm:px-6 sm:py-10">
+      <Button variant="ghost" className="-ml-3" onClick={onBack}>
+        <ArrowLeft className="mr-2 size-4" /> Back to recordings
+      </Button>
+      {error && (
+        <div role="alert" className="flex items-center gap-3 text-sm text-destructive">
+          <p>{error}</p>
+          <Button size="sm" variant="outline" onClick={() => setRefresh((value) => value + 1)}>Refresh</Button>
         </div>
-      </motion.div>
-
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          {/* Video Player Section */}
-          <div className="lg:col-span-2 space-y-6">
-            <motion.div
-              ref={containerRef}
-              className="relative bg-black rounded-2xl overflow-hidden shadow-2xl"
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ duration: 0.8, ease: "easeOut" }}
-            >
-              {/* Video Element */}
-              <div className="relative aspect-video bg-gradient-to-br from-gray-900 to-gray-800">
-                <video
-                  ref={videoRef}
-                  className="w-full h-full object-cover"
-                  poster="/meeting-recording-video-thumbnail.jpg"
-                >
-                  <source src="/sample-meeting.mp4" type="video/mp4" />
-                </video>
-
-                {/* Play Button Overlay */}
-                <AnimatePresence>
-                  {!isPlaying && (
-                    <motion.div
-                      className="absolute inset-0 flex items-center justify-center bg-black/20 backdrop-blur-sm"
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                    >
-                      <motion.button
-                        onClick={handlePlayPause}
-                        className="h-20 w-20 bg-white/90 rounded-full flex items-center justify-center shadow-2xl"
-                        whileHover={{ scale: 1.1 }}
-                        whileTap={{ scale: 0.9 }}
-                      >
-                        <Play className="h-8 w-8 text-black ml-1" />
-                      </motion.button>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-
-                {/* Video Controls */}
-                <motion.div
-                  className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/80 to-transparent p-4"
-                  initial={{ y: 100 }}
-                  animate={{ y: 0 }}
-                  transition={{ delay: 0.3 }}
-                >
-                  {/* Progress Bar */}
-                  <div className="mb-4">
-                    <Progress
-                      value={(currentTime / duration) * 100}
-                      className="h-2 cursor-pointer"
-                      onClick={(e) => {
-                        const rect = e.currentTarget.getBoundingClientRect()
-                        const x = e.clientX - rect.left
-                        const percentage = x / rect.width
-                        handleSeek(percentage * duration)
+      )}
+      {!recording && !error && <p role="status" className="text-sm text-muted-foreground">Loading recording…</p>}
+      {recording && (
+        <>
+          <header>
+            <h1 className="text-2xl font-semibold tracking-tight">{recording.title}</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {[formatRecordingDate(recording.createdAt), formatRecordingDuration(recording.duration)].filter(Boolean).join(" · ")}
+            </p>
+            {recording.storedInCloudinary && <p className="mt-2 inline-flex items-center gap-1.5 text-xs text-muted-foreground"><Cloud aria-hidden="true" className="size-4" /> Saved to Cloudinary</p>}
+          </header>
+          {notesError && <p role="alert" className="text-sm text-destructive">{notesError}</p>}
+          <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,0.54fr)]">
+            <div className="min-w-0 space-y-4">
+              {recording.videoUrl ? (
+                <>
+                  <div className="overflow-hidden rounded-xl bg-black">
+                    <video
+                      ref={video}
+                      key={playerVersion}
+                      src={recording.videoUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      aria-label={recording.title}
+                      onLoadedMetadata={(event) => {
+                        event.currentTarget.playbackRate = playbackRate
+                        syncTranscript(event.currentTarget.currentTime)
                       }}
+                      onTimeUpdate={(event) => syncTranscript(event.currentTarget.currentTime)}
+                      onSeeking={(event) => syncTranscript(event.currentTarget.currentTime)}
+                      onSeeked={(event) => syncTranscript(event.currentTarget.currentTime)}
+                      onRateChange={(event) => setPlaybackRate(event.currentTarget.playbackRate)}
+                      onError={() => setPlaybackFailed(true)}
+                      className="mx-auto aspect-video w-full object-contain"
                     />
-                    <div className="flex justify-between text-xs text-white/80 mt-1">
-                      <span>{formatTime(currentTime)}</span>
-                      <span>{formatTime(duration)}</span>
-                    </div>
                   </div>
-
-                  {/* Control Buttons */}
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center space-x-3">
-                      <motion.button
-                        onClick={handlePlayPause}
-                        className="h-10 w-10 bg-white/20 backdrop-blur-sm rounded-full flex items-center justify-center hover:bg-white/30 transition-colors"
-                        whileHover={{ scale: 1.1 }}
-                        whileTap={{ scale: 0.9 }}
-                      >
-                        {isPlaying ? (
-                          <Pause className="h-5 w-5 text-white" />
-                        ) : (
-                          <Play className="h-5 w-5 text-white ml-0.5" />
-                        )}
-                      </motion.button>
-
-                      <motion.button
-                        onClick={() => handleSeek(Math.max(0, currentTime - 10))}
-                        className="h-8 w-8 bg-white/20 backdrop-blur-sm rounded-full flex items-center justify-center hover:bg-white/30 transition-colors"
-                        whileHover={{ scale: 1.1 }}
-                        whileTap={{ scale: 0.9 }}
-                      >
-                        <SkipBack className="h-4 w-4 text-white" />
-                      </motion.button>
-
-                      <motion.button
-                        onClick={() => handleSeek(Math.min(duration, currentTime + 10))}
-                        className="h-8 w-8 bg-white/20 backdrop-blur-sm rounded-full flex items-center justify-center hover:bg-white/30 transition-colors"
-                        whileHover={{ scale: 1.1 }}
-                        whileTap={{ scale: 0.9 }}
-                      >
-                        <SkipForward className="h-4 w-4 text-white" />
-                      </motion.button>
-
-                      <motion.button
-                        onClick={() => setIsMuted(!isMuted)}
-                        className="h-8 w-8 bg-white/20 backdrop-blur-sm rounded-full flex items-center justify-center hover:bg-white/30 transition-colors"
-                        whileHover={{ scale: 1.1 }}
-                        whileTap={{ scale: 0.9 }}
-                      >
-                        {isMuted ? (
-                          <VolumeX className="h-4 w-4 text-white" />
-                        ) : (
-                          <Volume2 className="h-4 w-4 text-white" />
-                        )}
-                      </motion.button>
-                    </div>
-
-                    <motion.button
-                      onClick={handleFullscreen}
-                      className="h-8 w-8 bg-white/20 backdrop-blur-sm rounded-full flex items-center justify-center hover:bg-white/30 transition-colors"
-                      whileHover={{ scale: 1.1 }}
-                      whileTap={{ scale: 0.9 }}
+                  <label className="flex w-fit items-center gap-2 text-sm text-muted-foreground">
+                    Playback speed
+                    <select
+                      value={playbackRate}
+                      className="rounded-md border bg-background px-2 py-1 text-foreground"
+                      onChange={(event) => {
+                        const rate = Number(event.target.value)
+                        if (video.current) video.current.playbackRate = rate
+                        setPlaybackRate(rate)
+                      }}
                     >
-                      {isFullscreen ? (
-                        <Minimize className="h-4 w-4 text-white" />
-                      ) : (
-                        <Maximize className="h-4 w-4 text-white" />
+                      {playbackSpeeds.map((speed) => <option key={speed} value={speed}>{speed}×</option>)}
+                    </select>
+                  </label>
+                </>
+              ) : <p className="text-sm text-muted-foreground">This recording is unavailable for playback.</p>}
+              {playbackFailed && (
+                <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+                  <p className="text-destructive">The video could not be loaded.</p>
+                  <Button variant="outline" size="sm" onClick={() => {
+                    setPlaybackFailed(false)
+                    setPlayerVersion((version) => version + 1)
+                  }}>Reload player</Button>
+                </div>
+              )}
+
+              <Card>
+                <CardHeader className="pb-3"><CardTitle className="text-lg">Summary</CardTitle></CardHeader>
+                <CardContent>
+                  {recording.summary ? <SummaryBody text={recording.summary} /> : (
+                    <div className="space-y-3 text-sm text-muted-foreground">
+                      {recording.transcriptStatus === "processing" ? <p role="status">Waiting for the transcript…</p>
+                        : recording.summaryStatus === "processing" ? <p role="status">Generating the meeting summary…</p>
+                        : recording.transcriptStatus === "ready" && !recording.transcript ? <p>No speech was detected to summarize.</p>
+                        : recording.summaryError === "invalid_key" ? <p>OpenAI rejected the API key. Update the key and retry.</p>
+                        : recording.summaryError === "credits_exhausted" ? <p>The OpenAI API credit balance is exhausted.</p>
+                        : recording.summaryError === "rate_limit" ? <p>OpenAI is rate-limited. Try again shortly.</p>
+                        : recording.summaryStatus === "failed" ? <p>Could not generate the summary.</p>
+                        : !recording.summaryConfigured ? <p>Set up OpenAI or the local summary model to generate summaries.</p>
+                        : <p>The summary will appear here after transcription.</p>}
+                      {recording.transcriptStatus === "ready" && recording.transcript && recording.summaryConfigured && !processing && (
+                        <Button variant="outline" size="sm" disabled={requestingNotes} onClick={() => void generateNotes()}>
+                          {recording.summaryStatus === "failed" ? "Retry summary" : "Generate summary"}
+                        </Button>
                       )}
-                    </motion.button>
-                  </div>
-                </motion.div>
-              </div>
-            </motion.div>
-
-            {/* Meeting Details */}
-            <motion.div
-              initial={{ y: 50, opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              transition={{ delay: 0.4, duration: 0.6 }}
-            >
-              <Card className="bg-card/50 backdrop-blur-xl border-border/50">
-                <CardHeader>
-                  <CardTitle className="text-xl font-bold">{meeting.title}</CardTitle>
-                  <CardDescription className="text-base">
-                    This meeting covered our quarterly product strategy and discussed key performance metrics, including
-                    user engagement improvements and technical implementation challenges.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <div className="flex items-center space-x-2 text-sm">
-                      <Calendar className="h-4 w-4 text-muted-foreground" />
-                      <span>{meeting.date}</span>
                     </div>
-                    <div className="flex items-center space-x-2 text-sm">
-                      <Clock className="h-4 w-4 text-muted-foreground" />
-                      <span>{meeting.duration}</span>
-                    </div>
-                    <div className="flex items-center space-x-2 text-sm">
-                      <Users className="h-4 w-4 text-muted-foreground" />
-                      <span>{meeting.participants} participants</span>
-                    </div>
-                    <div className="flex items-center space-x-2 text-sm">
-                      <FileText className="h-4 w-4 text-muted-foreground" />
-                      <Badge variant="secondary" className="text-xs">
-                        {meeting.type}
-                      </Badge>
-                    </div>
-                  </div>
+                  )}
                 </CardContent>
               </Card>
-            </motion.div>
-          </div>
+            </div>
 
-          {/* Transcript Section */}
-          <div className="lg:col-span-1">
-            <motion.div
-              initial={{ x: 100, opacity: 0 }}
-              animate={{ x: 0, opacity: 1 }}
-              transition={{ delay: 0.6, duration: 0.6 }}
-            >
-              <Card className="bg-card/50 backdrop-blur-xl border-border/50 h-fit">
-                <CardHeader>
-                  <CardTitle className="text-lg font-semibold flex items-center text-foreground">
-                    <FileText className="h-5 w-5 mr-2" />
-                    Meeting Transcript
-                  </CardTitle>
-
-                  <div className="relative">
-                    <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      placeholder="Search transcript..."
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      className="pl-10 bg-muted/30 backdrop-blur-sm border-border/50"
-                    />
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-4 max-h-96 overflow-y-auto">
-                    <AnimatePresence>
-                      {filteredTranscript.map((item, index) => (
-                        <motion.div
-                          key={index}
-                          initial={{ opacity: 0, y: 20 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: -20 }}
-                          transition={{ delay: index * 0.1 }}
-                          className="p-3 bg-muted/20 backdrop-blur-sm rounded-lg border border-border/20 hover:bg-muted/30 transition-colors group"
-                        >
-                          <div className="flex items-center justify-between mb-2">
-                            <div className="flex items-center space-x-2">
-                              <Badge variant="outline" className="text-xs">
-                                {item.timestamp}
-                              </Badge>
-                              <span className="text-sm font-medium text-foreground">{item.speaker}</span>
-                            </div>
-                            <motion.button
-                              onClick={() => handleCopyTranscript(item.text)}
-                              className="opacity-0 group-hover:opacity-100 transition-opacity"
-                              whileHover={{ scale: 1.1 }}
-                              whileTap={{ scale: 0.9 }}
-                            >
-                              {copiedText === item.text ? (
-                                <CheckCircle className="h-4 w-4 text-green-500" />
-                              ) : (
-                                <Copy className="h-4 w-4 text-muted-foreground" />
-                              )}
-                            </motion.button>
-                          </div>
-                          <p className="text-sm text-muted-foreground leading-relaxed">{item.text}</p>
-                        </motion.div>
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 border-b p-4">
+                <CardTitle className="text-lg">Transcript</CardTitle>
+                {Boolean(cues?.length) && (
+                  <Button size="sm" variant={followPlayback ? "secondary" : "outline"} aria-pressed={followPlayback} onClick={() => setFollowPlayback(!followPlayback)}>
+                    Follow playback
+                  </Button>
+                )}
+              </CardHeader>
+              <CardContent className="p-0">
+                {cues?.length ? (
+                  <div ref={transcriptPane} className="max-h-[28rem] overflow-y-auto overscroll-contain p-2 sm:p-3">
+                    <ol aria-label="Timestamped transcript">
+                      {cues.map((cue, index) => (
+                        <li key={`${cue.start}-${index}`}>
+                          <button
+                            type="button"
+                            aria-current={index === activeCue ? "true" : undefined}
+                            ref={index === activeCue ? activeRow : undefined}
+                            onClick={() => jumpTo(cue.start)}
+                            className={`grid w-full grid-cols-[auto_minmax(0,1fr)] items-start gap-3 rounded-md border px-2.5 py-2 text-left text-sm leading-relaxed hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${index === activeCue ? "border-primary/40 bg-primary/10 font-medium text-foreground" : "border-transparent text-muted-foreground"}`}
+                          >
+                            <span className="min-w-12 font-mono text-xs leading-[1.625rem] tabular-nums text-primary">{formatRecordingDuration(cue.start)}</span>
+                            <span className="break-words">{cue.text}</span>
+                          </button>
+                        </li>
                       ))}
-                    </AnimatePresence>
+                    </ol>
                   </div>
-
-                  <div className="mt-4 pt-4 border-t border-border/50">
-                    <Button
-                      variant="outline"
-                      className="w-full bg-muted/20 backdrop-blur-sm border-border/50 hover:bg-muted/30"
-                      onClick={() =>
-                        handleCopyTranscript(mockTranscript.map((item) => `${item.speaker}: ${item.text}`).join("\n\n"))
-                      }
-                    >
-                      <Download className="h-4 w-4 mr-2" />
-                      Export Full Transcript
-                    </Button>
+                ) : (
+                  <div className="space-y-3 p-4 text-sm text-muted-foreground">
+                    {recording.transcriptStatus === "processing" ? <p role="status">Transcribing the recording…</p>
+                      : recording.transcriptStatus === "ready" ? <p>No speech was detected.</p>
+                      : recording.transcriptStatus === "failed" ? <p>The transcript could not be generated.</p>
+                      : <p>Generate a timestamped transcript for this recording.</p>}
+                    {recording.transcript && <p className="max-h-80 overflow-y-auto whitespace-pre-wrap">{recording.transcript}</p>}
+                    {canTranscribe && (
+                      <Button size="sm" variant="outline" disabled={requestingNotes} onClick={() => void generateNotes()}>
+                        {recording.transcriptStatus === "failed" ? "Retry transcription" : "Generate transcript"}
+                      </Button>
+                    )}
                   </div>
-                </CardContent>
-              </Card>
-            </motion.div>
+                )}
+              </CardContent>
+            </Card>
           </div>
-        </div>
-      </div>
-    </motion.div>
+        </>
+      )}
+    </main>
   )
 }
